@@ -173,6 +173,14 @@ function rowsToCsv(rows: DisplayRow[]) {
   return lines.join('\n')
 }
 
+function fmtDate(s: string) {
+  try {
+    return new Date(s).toLocaleString()
+  } catch {
+    return s
+  }
+}
+
 export default function SessionsPage() {
   const [sessions, setSessions] = useState<Session[]>([])
   const [loading, setLoading] = useState(true)
@@ -188,29 +196,16 @@ export default function SessionsPage() {
   const [layoutError, setLayoutError] = useState<string | null>(null)
 
   const [copyMsg, setCopyMsg] = useState<string | null>(null)
+  const [historyQuery, setHistoryQuery] = useState('')
 
-  async function loadSessions() {
-    setLoading(true)
-    setError(null)
+  const latestSession = sessions[0] ?? null
+  const historySessions = sessions.length > 1 ? sessions.slice(1) : []
 
-    const { data, error } = await supabase
-      .from('class_sessions')
-      .select('id,label,created_at')
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      setError(error.message)
-      setSessions([])
-    } else {
-      setSessions((data ?? []) as Session[])
-    }
-
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    loadSessions()
-  }, [])
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase()
+    if (!q) return historySessions
+    return historySessions.filter((s) => s.label.toLowerCase().includes(q))
+  }, [historySessions, historyQuery])
 
   async function loadLayoutsForSession(session: Session) {
     setSelectedSession(session)
@@ -219,7 +214,6 @@ export default function SessionsPage() {
     setRawRows([])
     setCopyMsg(null)
 
-    // Security definer RPC
     const { data, error } = await supabase.rpc('get_layout_rows', {
       p_label: session.label,
     })
@@ -235,16 +229,44 @@ export default function SessionsPage() {
   }
 
   function handleSelectSession(session: Session) {
-    if (selectedSession?.id === session.id) {
-      setSelectedSession(null)
-      setRawRows([])
-      setLayoutError(null)
-      setLayoutLoading(false)
-      setCopyMsg(null)
-      return
-    }
+    if (selectedSession?.id === session.id) return
     loadLayoutsForSession(session)
   }
+
+  async function loadSessions() {
+    setLoading(true)
+    setError(null)
+
+    const { data, error } = await supabase
+      .from('class_sessions')
+      .select('id,label,created_at')
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      setError(error.message)
+      setSessions([])
+      setLoading(false)
+      return
+    }
+
+    const list = (data ?? []) as Session[]
+    setSessions(list)
+    setLoading(false)
+
+    // Auto-open latest session
+    if (list.length > 0) {
+      const latest = list[0]
+      const stillExists = selectedSession && list.some((s) => s.id === selectedSession.id)
+      if (!selectedSession || !stillExists) {
+        loadLayoutsForSession(latest)
+      }
+    }
+  }
+
+  useEffect(() => {
+    loadSessions()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   async function createSession(e: FormEvent) {
     e.preventDefault()
@@ -264,10 +286,11 @@ export default function SessionsPage() {
       return
     }
 
-    setSuccess(`Session "${label}" created successfully`)
+    setSuccess(`Session "${label.trim()}" created`)
     setLabel('')
     setCreating(false)
     await loadSessions()
+    window.setTimeout(() => setSuccess(null), 2500)
   }
 
   const displayRows = useMemo(() => {
@@ -285,7 +308,7 @@ export default function SessionsPage() {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(tsvText)
-        setCopyMsg('Copied! Paste into Google Sheets.')
+        setCopyMsg('Copied — paste into Google Sheets.')
         window.setTimeout(() => setCopyMsg(null), 2500)
         return
       }
@@ -304,14 +327,14 @@ export default function SessionsPage() {
         document.body.removeChild(ta)
 
         if (ok) {
-          setCopyMsg('Copied! Paste into Google Sheets.')
+          setCopyMsg('Copied — paste into Google Sheets.')
           window.setTimeout(() => setCopyMsg(null), 2500)
         } else {
-          setCopyMsg('Copy failed in this browser. Use Download CSV.')
+          setCopyMsg('Copy failed here — use Download CSV.')
           window.setTimeout(() => setCopyMsg(null), 3000)
         }
       } catch {
-        setCopyMsg('Copy failed in this browser. Use Download CSV.')
+        setCopyMsg('Copy failed here — use Download CSV.')
         window.setTimeout(() => setCopyMsg(null), 3000)
       }
     }
@@ -338,134 +361,190 @@ export default function SessionsPage() {
         <NavPills />
       </header>
 
-      {/* CREATE SESSION */}
-      <form
-        onSubmit={createSession}
-        className="mt-6 flex flex-wrap items-end gap-3 rounded-lg border bg-gray-50 p-4"
-      >
-        <div>
-          <label className="block text-xs text-gray-600">Session label</label>
-          <input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="SESSIE 03"
-            className="rounded-md border px-2 py-1"
-            required
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={creating}
-          className="rounded-md bg-black px-4 py-1.5 text-sm text-white disabled:opacity-50"
-        >
-          {creating ? 'Creating…' : 'Create session'}
-        </button>
-      </form>
-
+      {/* ERRORS */}
       {error && (
         <div className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           {error}
         </div>
       )}
 
-      {success && (
-        <div className="mt-4 rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-700">
-          {success}
-        </div>
-      )}
+      {/* CONTROL STRIP */}
+      <section className="mt-5 grid gap-4 lg:grid-cols-[1.2fr_1fr]">
+        {/* Left: Create + Active */}
+        <div className="space-y-4">
+          {/* Create session: slim */}
+          <div className="rounded-xl border bg-white p-4">
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">
+              Create session
+            </div>
+            <form onSubmit={createSession} className="flex flex-wrap items-center gap-3">
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="SESSIE 03"
+                className="h-10 w-56 rounded-md border px-3 text-sm"
+                required
+              />
+              <button
+                type="submit"
+                disabled={creating}
+                className="h-10 rounded-full bg-black px-5 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {creating ? 'Creating…' : 'Create'}
+              </button>
+              {success && <span className="text-sm text-green-700">{success}</span>}
+            </form>
+          </div>
 
-      {/* SESSION LIST */}
-      <div className="mt-6 overflow-x-auto rounded-xl border">
-        <table className="min-w-full text-sm">
-          <thead className="bg-gray-50 text-left">
-            <tr>
-              <th className="px-4 py-3">Label</th>
-              <th className="px-4 py-3">Created</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sessions.map((s) => {
-              const isSelected = selectedSession?.id === s.id
-              return (
-                <tr key={s.id} className="border-t">
-                  <td className="px-4 py-3 font-medium">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSession(s)}
-                      className={`text-left underline underline-offset-2 ${
-                        isSelected ? 'font-semibold' : ''
-                      }`}
-                      title="Click to load class layouts"
-                    >
-                      {s.label}
-                    </button>
-                  </td>
-                  <td className="px-4 py-3 text-gray-600">
-                    {new Date(s.created_at).toLocaleString()}
-                  </td>
-                </tr>
-              )
-            })}
+          {/* Active (latest) card */}
+          <div className="rounded-xl border bg-white p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                  Active session
+                </div>
+                <div className="mt-1 text-lg font-semibold">
+                  {latestSession ? latestSession.label : '—'}
+                </div>
+                {latestSession && (
+                  <div className="mt-1 text-xs text-gray-500">{fmtDate(latestSession.created_at)}</div>
+                )}
+              </div>
 
-            {!loading && sessions.length === 0 && (
-              <tr>
-                <td colSpan={2} className="px-4 py-6 text-gray-500">
-                  No sessions found.
-                </td>
-              </tr>
+              {latestSession && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectSession(latestSession)}
+                  className="h-10 rounded-full border px-5 text-sm font-medium hover:bg-gray-50"
+                >
+                  {selectedSession?.id === latestSession.id ? 'Viewing' : 'View layout'}
+                </button>
+              )}
+            </div>
+
+            {/* When a session is selected, show quick export actions right here too */}
+            {selectedSession && (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={copyToClipboard}
+                  disabled={displayRows.length === 0}
+                  className="h-9 rounded-full border px-4 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Copy to clipboard
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadCsv}
+                  disabled={displayRows.length === 0}
+                  className="h-9 rounded-full border px-4 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Download CSV
+                </button>
+                {copyMsg && <span className="text-sm text-gray-600">{copyMsg}</span>}
+              </div>
             )}
-          </tbody>
-        </table>
-      </div>
 
-      {loading && <div className="mt-4 text-sm text-gray-600">Loading sessions…</div>}
+            {layoutLoading && <div className="mt-3 text-sm text-gray-600">Loading layout…</div>}
+            {layoutError && (
+              <div className="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                {layoutError}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: History (compact list + search) */}
+        <div className="rounded-xl border bg-white p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              History
+              <span className="ml-2 text-gray-400">({historySessions.length})</span>
+            </div>
+
+            <input
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="Search…"
+              className="h-9 w-44 rounded-md border px-3 text-sm"
+            />
+          </div>
+
+          <div className="mt-3 max-h-[280px] overflow-auto rounded-lg border">
+            {filteredHistory.length === 0 ? (
+              <div className="p-4 text-sm text-gray-500">No matching sessions.</div>
+            ) : (
+              <ul className="divide-y">
+                {filteredHistory.map((s) => {
+                  const isSelected = selectedSession?.id === s.id
+                  return (
+                    <li key={s.id} className="p-3">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSession(s)}
+                        className="w-full text-left"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <div className={`text-sm font-medium ${isSelected ? 'font-semibold' : ''}`}>
+                              {s.label}
+                            </div>
+                            <div className="text-xs text-gray-500">{fmtDate(s.created_at)}</div>
+                          </div>
+                          <span
+                            className={`rounded-full border px-3 py-1 text-xs ${
+                              isSelected ? 'bg-black text-white border-black' : 'hover:bg-gray-50'
+                            }`}
+                          >
+                            {isSelected ? 'Selected' : 'View'}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+
+          {loading && <div className="mt-3 text-sm text-gray-600">Loading sessions…</div>}
+        </div>
+      </section>
 
       {/* LAYOUT TABLE */}
       {selectedSession && (
-        <section className="mt-10">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-sm font-medium">
-              {selectedSession.label}{' '}
-              <span className="ml-2 text-xs text-gray-500">
-                Created: {new Date(selectedSession.created_at).toLocaleString()}
-              </span>
+        <section className="mt-8">
+          {/* Sticky header for the output */}
+          <div className="sticky top-0 z-10 -mx-6 border-b bg-white px-6 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm font-medium">
+                {selectedSession.label}{' '}
+                <span className="ml-2 text-xs text-gray-500">{fmtDate(selectedSession.created_at)}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={copyToClipboard}
+                  disabled={displayRows.length === 0}
+                  className="h-9 rounded-full border px-4 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Copy to clipboard
+                </button>
+
+                <button
+                  type="button"
+                  onClick={downloadCsv}
+                  disabled={displayRows.length === 0}
+                  className="h-9 rounded-full border px-4 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Download CSV
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={copyToClipboard}
-                disabled={displayRows.length === 0}
-                className="rounded-full border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
-              >
-                Copy to clipboard
-              </button>
-
-              <button
-                type="button"
-                onClick={downloadCsv}
-                disabled={displayRows.length === 0}
-                className="rounded-full border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
-              >
-                Download CSV
-              </button>
-            </div>
+            {copyMsg && <div className="mt-2 text-sm text-gray-600">{copyMsg}</div>}
           </div>
-
-          {copyMsg && (
-            <div className="mt-3 rounded-md border bg-gray-50 p-2 text-sm text-gray-700">
-              {copyMsg}
-            </div>
-          )}
-
-          {layoutLoading && <div className="mt-3 text-sm text-gray-600">Loading layout…</div>}
-
-          {layoutError && (
-            <div className="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-              {layoutError}
-            </div>
-          )}
 
           {!layoutLoading && !layoutError && displayRows.length > 0 && (
             <div className="mt-4 overflow-x-auto rounded-xl border">
